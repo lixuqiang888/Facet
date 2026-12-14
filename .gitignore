@@ -5,3 +5,5 @@ xcuserdata/
 *.xcuserstate
 *.ipa
 *.tipa
+__pycache__/
+*.py[cod]
