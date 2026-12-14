@@ -55,10 +55,23 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/build" build
 
+          # iOS 16 build flavor: remove the iOS 18-only widget extension from
+          # the unsigned staging copy; retain the main app and its iOS 16 intents.
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           cp -R "$RUNNER_TEMP/build/Facet.app" "$RUNNER_TEMP/ipa/Payload/"
-          IPA_PATH="$RUNNER_TEMP/Facet_${VERSION}.ipa"
+          STAGED="$RUNNER_TEMP/ipa/Payload/Facet.app"
+          test -d "$STAGED/PlugIns/FacetWidgets.appex"
+          rm -rf -- "$STAGED/PlugIns/FacetWidgets.appex"
+          test ! -e "$STAGED/PlugIns/FacetWidgets.appex"
+          python3 scripts/check_extension_compatibility.py "$STAGED"
+          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$STAGED/Info.plist" | grep -Eq '^16(\.|$)'
+          IPA_PATH="$RUNNER_TEMP/Facet_${VERSION}_iOS16_unsigned.ipa"
           (cd "$RUNNER_TEMP/ipa" && zip -qr "$IPA_PATH" Payload)
+          unzip -tq "$IPA_PATH" >/dev/null
+          if unzip -Z1 "$IPA_PATH" | grep -q '^Payload/Facet.app/PlugIns/FacetWidgets.appex/'; then
+            echo 'Unexpected iOS 18-only widget in iOS 16 IPA' >&2
+            exit 1
+          fi
           echo "ipa=$IPA_PATH" >> "$GITHUB_OUTPUT"
 
       - name: Upload IPA artifact
