@@ -1,0 +1,66 @@
+name: Build iOS 16 compatibility IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Test compatibility audit
+        run: python3 -m unittest discover -s Tests -p 'test_extension_compatibility.py' -v
+
+      - name: Build and package iOS 16 variant
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(awk '/MARKETING_VERSION:/ {gsub(/"/, "", $2); print $2; exit}' project.yml)
+          test -n "$VERSION"
+          xcodebuild -project Facet.xcodeproj -scheme Facet \
+            -configuration Release -sdk iphoneos ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/build" build
+
+          APP="$RUNNER_TEMP/build/Facet.app"
+          test -d "$APP/PlugIns/FacetWidgets.appex"
+          STAGED="$RUNNER_TEMP/ios16/Payload/Facet.app"
+          mkdir -p "$(dirname "$STAGED")"
+          cp -R "$APP" "$STAGED"
+          # This extension requires iOS 18. Remove it from the *unsigned* iOS 16
+          # staging copy, not from the original build or the user's installed app.
+          rm -rf -- "$STAGED/PlugIns/FacetWidgets.appex"
+          test ! -e "$STAGED/PlugIns/FacetWidgets.appex"
+          python3 scripts/check_extension_compatibility.py "$STAGED"
+          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$STAGED/Info.plist" | grep -Eq '^16(\.|$)'
+
+          IPA="$RUNNER_TEMP/Facet_${VERSION}_iOS16_unsigned.ipa"
+          (cd "$RUNNER_TEMP/ios16" && zip -qr "$IPA" Payload)
+          unzip -tq "$IPA" >/dev/null
+          if unzip -Z1 "$IPA" | grep -q '^Payload/Facet.app/PlugIns/FacetWidgets.appex/'; then
+            echo 'iOS 18-only extension unexpectedly present in iOS 16 IPA' >&2
+            exit 1
+          fi
+          echo "ipa=$IPA" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          shasum -a 256 "$IPA"
+
+      - name: Upload unsigned iOS 16 IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Facet-${{ steps.package.outputs.version }}-iOS16-unsigned
+          path: ${{ steps.package.outputs.ipa }}
+          if-no-files-found: error
+          retention-days: 14
